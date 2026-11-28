@@ -1,0 +1,39 @@
+{
+  "quota_limit": 100,
+  "default_timeframe": "60m",
+  "timeframes": ["1d", "60m", "15m", "5m"],
+  "markets": {
+    "US": {
+      "sim_acc_id": 10842500,
+      "account_type": "MARGIN",
+      "currency": "USD",
+      "hours_per_day": 6.5,
+      "long_only": false,
+      "default_fee_bps": 5.0,
+      "default_slippage_bps": 5.0,
+      "symbols": [
+        "US.SPY",
+        "US.QQQ",
+        "US.NVDA",
+        "US.AAPL",
+        "US.MSFT"
+      ]
+    },
+    "HK": {
+      "sim_acc_id": 9368829,
+      "account_type": "CASH",
+      "currency": "HKD",
+      "hours_per_day": 5.5,
+      "long_only": true,
+      "default_fee_bps": 14.0,
+      "default_slippage_bps": 5.0,
+      "symbols": [
+        "HK.00700",
+        "HK.09988",
+        "HK.03690",
+        "HK.01810",
+        "HK.02800"
+      ]
+    }
+  }
+}

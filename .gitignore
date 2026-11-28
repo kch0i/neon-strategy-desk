@@ -10,6 +10,9 @@ __pycache__/
 dist/
 build/
 runs/
+data/bars/
+data/meta/
+logs/
 .DS_Store
 .idea/
 .vscode/

@@ -6,8 +6,14 @@ import argparse
 import sys
 
 from neon_desk import __version__
-from neon_desk.config import DISCLAIMER, CostModel, GateThresholds
-from neon_desk.data import demo_universe, load_csv
+from neon_desk.config import (
+    DISCLAIMER,
+    HK_DEFAULT_FEE_BPS,
+    CostModel,
+    GateThresholds,
+    periods_per_year_for,
+)
+from neon_desk.data import demo_universe, load_csv, load_csv_dir
 from neon_desk.llm import ModelError, client_from_env
 from neon_desk.research import format_summary, run_cycle, write_report
 
@@ -33,14 +39,23 @@ def _build_parser() -> argparse.ArgumentParser:
 def _add_run_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--demo", action="store_true", help="使用合成演示行情，不访问网络")
     parser.add_argument("--csv", help="本地 CSV，至少包含 date, close")
+    parser.add_argument("--csv-dir", help="本地 CSV 目录，批量加载目录内 *.csv")
     parser.add_argument("--symbol", default="CSV", help="CSV 模式下的标的名称")
+    parser.add_argument("--market", choices=("US", "HK"), default=None, help="市场代码：US 或 HK")
+    parser.add_argument(
+        "--timeframe",
+        choices=("1d", "60m", "15m", "5m"),
+        default=None,
+        help="K 线周期：1d / 60m / 15m / 5m",
+    )
+    parser.add_argument("--periods-per-year", type=int, default=None, help="覆盖年化期数")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--out", default="runs", help="结果目录，默认 runs/")
     parser.add_argument("--jobs", type=int, default=7, help="并行进程数。1 为顺序运行")
     parser.add_argument("--model", action="store_true", help="额外向 OpenAI 兼容接口要参数")
-    parser.add_argument("--fee-bps", type=float, default=5.0)
+    parser.add_argument("--fee-bps", type=float, default=None, help="单边手续费（bps）")
     parser.add_argument("--slippage-bps", type=float, default=5.0)
-    parser.add_argument("--long-only", action="store_true", help="把空头削成空仓")
+    parser.add_argument("--long-only", action="store_true", default=None, help="把空头削成空仓")
     parser.add_argument("--min-trades", type=int, default=None)
     parser.add_argument("--min-is-sharpe", type=float, default=None)
     parser.add_argument("--min-oos-sharpe", type=float, default=None)
@@ -69,21 +84,37 @@ def _thresholds(args: argparse.Namespace) -> GateThresholds:
         values["max_drawdown"] = args.max_drawdown
     if args.min_dsr is not None:
         values["min_deflated_sharpe"] = args.min_dsr
+    if args.periods_per_year is not None:
+        values["periods_per_year"] = args.periods_per_year
+    elif args.market is not None or args.timeframe is not None:
+        values["periods_per_year"] = periods_per_year_for(
+            args.market or "US",
+            args.timeframe or "1d",
+        )
     return GateThresholds(**values)
 
 
 def _markets(args: argparse.Namespace):
-    if args.demo and args.csv:
-        raise ValueError("请只选择一种行情：--demo 或 --csv")
+    selected = sum(bool(x) for x in (args.demo, args.csv, args.csv_dir))
+    if selected > 1:
+        raise ValueError("请只选择一种行情：--demo、--csv 或 --csv-dir")
     if args.demo:
         return demo_universe(seed=args.seed), True
+    market_code = args.market or "US"
+    timeframe = args.timeframe or "1d"
     if args.csv:
-        return [load_csv(args.csv, args.symbol)], False
-    raise ValueError("请加上 --demo 跑合成演示，或用 --csv 提供本地行情。")
+        return [load_csv(args.csv, args.symbol, market=market_code, timeframe=timeframe)], False
+    if args.csv_dir:
+        return load_csv_dir(args.csv_dir, market=market_code, timeframe=timeframe), False
+    raise ValueError("请加上 --demo 跑合成演示，或用 --csv / --csv-dir 提供本地行情。")
 
 
 def cmd_run(args: argparse.Namespace) -> int:
     markets, demo = _markets(args)
+    fee_bps = args.fee_bps
+    if fee_bps is None:
+        fee_bps = HK_DEFAULT_FEE_BPS if args.market == "HK" else 5.0
+    long_only = bool(args.long_only) if args.long_only is not None else (args.market == "HK")
     client = None
     if args.model:
         client = client_from_env()
@@ -93,11 +124,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         markets,
         seed=args.seed,
         thresholds=_thresholds(args),
-        costs=CostModel(fee_bps=args.fee_bps, slippage_bps=args.slippage_bps),
+        costs=CostModel(fee_bps=fee_bps, slippage_bps=args.slippage_bps),
         jobs=args.jobs,
         model_client=client,
         demo=demo,
-        long_only=args.long_only,
+        long_only=long_only,
     )
     latest = write_report(report, args.out)
     print(format_summary(report))

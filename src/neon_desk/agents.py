@@ -130,21 +130,22 @@ def format_params(params: dict) -> str:
     return ", ".join(parts)
 
 
-def _proposal_name(agent: AgentSpec, params: dict) -> str:
+def _proposal_name(agent: AgentSpec, params: dict, timeframe: str = "1d") -> str:
+    unit = "日" if timeframe == "1d" else f"根({timeframe})"
     if agent.family == "momentum":
-        return f"动量·{params['lookback']}日"
+        return f"动量·{params['lookback']}{unit}"
     if agent.family == "mean_reversion":
-        return f"均值回归·{params['window']}日"
+        return f"均值回归·{params['window']}{unit}"
     if agent.family == "volatility_breakout":
-        return f"波动突破·{params['window']}日·{params['k']:g}倍"
+        return f"波动突破·{params['window']}{unit}·{params['k']:g}倍"
     if agent.family == "fair_value":
-        return f"公允价值·{params['span']}日"
+        return f"公允价值·{params['span']}{unit}"
     if agent.family == "regime":
         return f"状态切换·波动{params['vol_window']}"
     if agent.family == "seasonality":
         return f"星期效应·t{params['min_tstat']:g}"
     style = "动量" if params.get("style") == "momentum" else "回归"
-    return f"进化·{style}·{params['lookback']}日"
+    return f"进化·{style}·{params['lookback']}{unit}"
 
 
 def _strategy_id(agent: AgentSpec, symbol: str, params: dict) -> str:
@@ -171,11 +172,13 @@ def build_proposal(
     )
     return {
         "strategy_id": _strategy_id(agent, market.symbol, cleaned),
-        "name": _proposal_name(agent, cleaned),
+        "name": _proposal_name(agent, cleaned, market.timeframe),
         "agent_id": agent.id,
         "agent_name": agent.name,
         "agent_english": agent.english,
         "symbol": market.symbol,
+        "market": market.market,
+        "timeframe": market.timeframe,
         "family": agent.family,
         "params": cleaned,
         "warmup": int(warmup),
@@ -202,9 +205,11 @@ def _fitness(
     is_end: int,
     costs: CostModel,
     periods_per_year: int,
+    *,
+    long_only: bool = False,
 ) -> float:
     positions, warmup = build_positions("evolver", market.close, params)
-    result = run_backtest(market.close, positions, costs)
+    result = run_backtest(market.close, positions, costs, long_only=long_only)
     warm = min(int(warmup), is_end)
     # Slice stops before is_end, so prices on and after is_end cannot change this number.
     return annualized_sharpe(result.net_returns[warm:is_end], periods_per_year)
@@ -279,12 +284,14 @@ def _evolver_proposals(
     rng: np.random.Generator,
     thresholds: GateThresholds,
     costs: CostModel,
+    *,
+    long_only: bool = False,
 ) -> list[dict]:
     # The evolver studies the two series that actually have a planted structure.
     # Noise and the seasonal series are still covered by the other agents.
     chosen = [market for market in markets if market.symbol in {"DEMO-TREND", "DEMO-RANGE"}]
     if not chosen:
-        chosen = list(markets[:1])
+        chosen = list(markets)
     proposals: list[dict] = []
     for market in chosen:
         is_end = split_index(len(market.close), thresholds.is_fraction)
@@ -307,7 +314,14 @@ def _evolver_proposals(
                 if key in seen:
                     continue
                 seen.add(key)
-                score = _fitness(market, genome, is_end, costs, thresholds.periods_per_year)
+                score = _fitness(
+                    market,
+                    genome,
+                    is_end,
+                    costs,
+                    thresholds.periods_per_year,
+                    long_only=long_only,
+                )
                 scores[key] = score
                 style_note = "动量规则" if genome["style"] == "momentum" else "回归规则"
                 proposals.append(
@@ -331,6 +345,8 @@ def propose_agent(
     seed: int,
     thresholds: GateThresholds,
     costs: CostModel,
+    *,
+    long_only: bool = False,
 ) -> list[dict]:
     agent = get_agent(agent_id)
     stream = next(index for index, spec in enumerate(AGENTS, start=1) if spec.id == agent_id)
@@ -340,7 +356,7 @@ def propose_agent(
         return split_index(len(market.close), thresholds.is_fraction)
 
     if agent.id == "evolver":
-        return _evolver_proposals(agent, markets, rng, thresholds, costs)
+        return _evolver_proposals(agent, markets, rng, thresholds, costs, long_only=long_only)
     return _grid_proposals(agent, markets, is_end_of)
 
 
@@ -352,6 +368,7 @@ def propose_agent_task(task: dict) -> list[dict]:
         int(task["seed"]),
         task["thresholds"],
         task["costs"],
+        long_only=bool(task.get("long_only", False)),
     )
 
 

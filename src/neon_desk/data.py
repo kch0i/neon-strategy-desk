@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -18,6 +19,10 @@ from neon_desk.stats import downsample
 
 MIN_BARS = 252
 DEMO_BARS = 12 * 252
+MARKET_TIMEZONES: dict[str, str] = {
+    "US": "America/New_York",
+    "HK": "Asia/Hong_Kong",
+}
 
 
 @dataclass
@@ -29,6 +34,8 @@ class Market:
     dates: list[str]
     source: str
     note: str
+    timeframe: str = "1d"
+    market: str = "US"
 
     def __post_init__(self) -> None:
         self.close = np.asarray(self.close, dtype=float).reshape(-1)
@@ -174,17 +181,48 @@ def demo_universe(seed: int = 7, n_bars: int = DEMO_BARS) -> list[Market]:
     ]
 
 
-def _parse_date(raw: str) -> date:
+def _market_zone(market: str) -> ZoneInfo:
+    mkt = market.strip().upper()
+    if mkt not in MARKET_TIMEZONES:
+        raise ValueError(f"不支持的市场 {market!r}，可选 US / HK")
+    return ZoneInfo(MARKET_TIMEZONES[mkt])
+
+
+def _parse_date(raw: str) -> datetime:
+    """完整解析 ISO 日期或时间戳字符串（不做静默截断）。"""
     text = raw.strip()
     if not text:
         raise ValueError("日期是空的")
     try:
-        return date.fromisoformat(text[:10])
+        return datetime.fromisoformat(text)
     except ValueError as exc:
-        raise ValueError(f"无法解析日期 {raw!r}，请使用 YYYY-MM-DD") from exc
+        raise ValueError(f"无法解析日期 {raw!r}，请使用 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS") from exc
 
 
-def load_csv(path: str | Path, symbol: str) -> Market:
+def _parse_market_timestamp(raw: str, *, market: str, timeframe: str) -> tuple[datetime, str]:
+    """按所属市场时区规范化时间戳；日线模式严格要求纯 YYYY-MM-DD 日期。"""
+    text = raw.strip()
+    if not text:
+        raise ValueError("日期是空的")
+    if timeframe == "1d":
+        try:
+            day = date.fromisoformat(text)
+        except ValueError as exc:
+            raise ValueError(f"日线 CSV 仅接受纯日期 YYYY-MM-DD，当前为 {raw!r}") from exc
+        return datetime.combine(day, time(0, 0)), day.isoformat()
+
+    tz = _market_zone(market)
+    dt = _parse_date(text)
+    if dt.tzinfo is None:
+        local_dt = dt.replace(tzinfo=tz)
+    else:
+        local_dt = dt.astimezone(tz)
+    return local_dt, local_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def load_csv(
+    path: str | Path, symbol: str, *, market: str = "US", timeframe: str = "1d"
+) -> Market:
     """Load one symbol. Required columns: date, close. Extra OHLC columns are ignored."""
     file_path = Path(path)
     if not file_path.is_file():
@@ -192,7 +230,7 @@ def load_csv(path: str | Path, symbol: str) -> Market:
     symbol = symbol.strip()
     if not symbol:
         raise ValueError("请提供标的名称")
-    rows: list[tuple[date, float]] = []
+    rows: list[tuple[datetime, float, str]] = []
     with file_path.open(newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         if reader.fieldnames is None:
@@ -202,13 +240,14 @@ def load_csv(path: str | Path, symbol: str) -> Market:
             raise ValueError("CSV 至少需要 date 和 close 两列")
         for line_no, row in enumerate(reader, start=2):
             try:
-                when = _parse_date(row[fields["date"]])
+                raw_date = row[fields["date"]]
+                when, label = _parse_market_timestamp(raw_date, market=market, timeframe=timeframe)
                 close = float(row[fields["close"]])
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"第 {line_no} 行无法读取") from exc
             if not np.isfinite(close) or close <= 0:
                 raise ValueError(f"第 {line_no} 行的收盘价必须是正数")
-            rows.append((when, close))
+            rows.append((when, close, label))
     if len(rows) < MIN_BARS:
         raise ValueError(f"至少需要 {MIN_BARS} 根 K 线，当前只有 {len(rows)} 根")
     rows.sort(key=lambda item: item[0])
@@ -220,7 +259,32 @@ def load_csv(path: str | Path, symbol: str) -> Market:
         title=symbol,
         close=np.asarray([item[1] for item in rows], dtype=float),
         weekdays=np.asarray([item[0].weekday() for item in rows], dtype=int),
-        dates=[item.isoformat() for item in dates],
+        dates=[item[2] for item in rows],
         source="csv",
         note="本地 CSV 收盘价。回测只用收盘价，结果仍是研究记录，不是实盘业绩。",
+        timeframe=timeframe,
+        market=market,
     )
+
+
+def load_csv_dir(
+    directory: str | Path,
+    *,
+    symbols: list[str] | tuple[str, ...] | set[str] | None = None,
+    market: str = "US",
+    timeframe: str = "1d",
+) -> list[Market]:
+    """批量加载目录内 CSV 行情文件；可通过 symbols 过滤标的名称（匹配文件名去后缀）。"""
+    folder = Path(directory)
+    if not folder.is_dir():
+        raise ValueError(f"找不到行情目录 {folder}")
+    allowed = {s.strip() for s in symbols if s.strip()} if symbols else None
+    files = sorted(folder.glob("*.csv"))
+    if allowed is not None:
+        files = [f for f in files if f.stem in allowed]
+    if not files:
+        raise ValueError(f"目录 {folder} 下没有匹配的 CSV 行情文件")
+    return [
+        load_csv(file_path, file_path.stem, market=market, timeframe=timeframe)
+        for file_path in files
+    ]

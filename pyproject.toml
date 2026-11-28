@@ -15,6 +15,7 @@ dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
+futu = ["futu-api", "tzdata; sys_platform == 'win32'"]
 
 [project.scripts]
 neon-desk = "neon_desk.cli:main"

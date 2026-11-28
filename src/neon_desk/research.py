@@ -64,6 +64,7 @@ def collect_proposals(
     thresholds: GateThresholds,
     costs: CostModel,
     jobs: int,
+    long_only: bool = False,
 ) -> tuple[list[dict], int]:
     tasks = []
     for index, agent in enumerate(AGENTS):
@@ -74,6 +75,7 @@ def collect_proposals(
                 "seed": int(seed) * 1000 + index * 17 + 3,
                 "thresholds": thresholds,
                 "costs": costs,
+                "long_only": long_only,
             }
         )
     workers = 1
@@ -96,7 +98,10 @@ def _trial_row(proposal: dict, evaluation) -> dict:
         "agent_id": proposal["agent_id"],
         "agent_name": proposal["agent_name"],
         "agent_english": proposal["agent_english"],
+        "family": proposal.get("family", ""),
         "symbol": proposal["symbol"],
+        "market": proposal.get("market", "US"),
+        "timeframe": proposal.get("timeframe", "1d"),
         "origin": proposal["origin"],
         "params": proposal["params"],
         "params_text": format_params(proposal["params"]),
@@ -202,6 +207,7 @@ def run_cycle(
         thresholds=thresholds,
         costs=costs,
         jobs=jobs,
+        long_only=long_only,
     )
     if model_client is not None:
         for agent in AGENTS:
@@ -308,6 +314,8 @@ def run_cycle(
             {
                 "symbol": market.symbol,
                 "title": market.title,
+                "market": market.market,
+                "timeframe": market.timeframe,
                 "source": market.source,
                 "source_label": "合成演示" if market.source == "synthetic-demo" else "本地文件",
                 "note": market.note,

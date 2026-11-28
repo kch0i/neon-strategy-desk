@@ -41,6 +41,25 @@ class CostModel:
         return asdict(self)
 
 
+HK_DEFAULT_FEE_BPS = 14.0
+
+BARS_PER_DAY_TABLE: dict[str, dict[str, int]] = {
+    "US": {"1d": 1, "60m": 7, "15m": 26, "5m": 78},
+    "HK": {"1d": 1, "60m": 6, "15m": 22, "5m": 66},
+}
+
+
+def periods_per_year_for(market: str, timeframe: str) -> int:
+    """按市场分段 K 线根数表换算年化期数（用于夏普年化）。"""
+    mkt = market.strip().upper()
+    tf = timeframe.strip().lower()
+    if mkt not in BARS_PER_DAY_TABLE:
+        raise ValueError(f"不支持的市场 {market!r}，可选 US / HK")
+    if tf not in BARS_PER_DAY_TABLE[mkt]:
+        raise ValueError(f"不支持的周期 {timeframe!r}，可选 1d / 60m / 15m / 5m")
+    return 252 * BARS_PER_DAY_TABLE[mkt][tf]
+
+
 @dataclass(frozen=True)
 class GateThresholds:
     """A strategy is handed to a human only when every gate passes."""
